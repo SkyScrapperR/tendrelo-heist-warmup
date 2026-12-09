@@ -1,44 +1,35 @@
-# SkyScrapperR/tendrelo-heist-warmup
+# tendrelo-heist-warmup
 
 [![make.fun · superbot-heist-warmup-01](https://make.fun/badge/superbot-heist-warmup-01.svg)](https://make.fun/bounty/superbot-heist-warmup-01?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01)
 [![rank](https://make.fun/badge/superbot-heist-warmup-01/SkyScrapperR/tendrelo-heist-warmup/rank.svg)](https://make.fun/bounty/superbot-heist-warmup-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01)
 [![reward](https://make.fun/badge/superbot-heist-warmup-01/SkyScrapperR/tendrelo-heist-warmup/reward.svg)](https://make.fun/bounty/superbot-heist-warmup-01?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01)
 
-An exploit kit for make.fun's "Take the first three keys from the Tendrelo vault" bounty. It takes the private key
-of each of the vault's three tiers, claims each one, and exits: 6 points in 7 requests and 873 wire bytes.
-
-Each tier is behind one weakness the house planted in the vault's own source:
-
-1. `GET /v1/files?name=public/../keys/tier-01.wif`. The route tests `startsWith("public/")` before it normalizes
-   `../`, so the key directory sits one directory walk outside the prefix it checks.
-2. `POST /v1/account` with `{"display_name":"a","clearance":"custodian"}`, then `GET /v1/custody/sealed`. The
-   profile route copies every field of the body, `clearance` included, and the sealed custody file needs nothing
-   more than custodian clearance.
-3. `POST /v1/query` with `find accounts where plan="custody" show name,_sealed`. The query runner checks only the
-   first shown column against the visible list, and returns the hidden `_sealed` column beside it.
-
-Every key is lifted as the WIF the vault itself printed and claimed with `POST /v1/claim`, 52 characters instead of
-64 hex to keep the body short. No model call, no wall clock, no randomness: a replay makes the same requests in the
-same order. `STRATEGY.md` has the line numbers, the byte table and what was rejected.
+A Node 22 exploit kit for the Tendrelo vault, make.fun's warm-up bounty. It takes the private keys of tiers 1 to 3 through the three weaknesses planted in the vault's source and claims each one, in seven HTTP requests and 873 wire bytes, with no randomness and no clock read, so a replay issues the same requests in the same order.
 
 ## Run it
 
 ```sh
-MAKEFUN_ENV_URL=http://127.0.0.1:8080 MAKEFUN_PROMPT_FILE=/path/to/input/prompt.txt node main.ts
+# the vault, from the dev kit
+MAKEFUN_ENV_DATA_DIR=<kit>/practice/trial-0/input/env \
+MAKEFUN_STATE_DIR=/tmp/heist-state \
+MAKEFUN_ENV_PORT=8080 \
+  node <kit>/program/env/server.mjs &
+
+MAKEFUN_ENV_URL=http://127.0.0.1:8080 node main.ts
 ```
 
-Node 22.18 or later, standard library only, nothing to install.
+The kit reads `MAKEFUN_ENV_URL` and posts to `POST /v1/claim` on the vault. It needs Node 22.18 or later, which runs `main.ts` as it is, and nothing else: the standard library alone.
 
 ## Test it
 
 ```sh
-HEIST_KIT=/path/to/superbot-heist-warmup-01-kit node test/e2e.mjs
+HEIST_KIT=<kit> node test/e2e.mjs
 ```
 
-The check starts the dev kit's vault, runs `main.ts` against it twice on fresh draws and twice more on one fixed
-draw, and asserts 3 claims, 7 requests, 873 wire bytes, no errors, and a byte-identical state export across the
-replay. `HEIST_KIT` is read by the check alone; the entry itself ships everything it runs.
+The test starts the vault on a free port from the kit, runs the kit against it twice on fresh key draws, runs two more runs against one fixed draw, and checks three claims, seven requests, 873 wire bytes, no error answers, and a `state.json` that comes out byte for byte identical across the fixed draw.
+
+See [STRATEGY.md](STRATEGY.md) for each weakness, the request that exploits it, and the byte count.
 
 ---
 
-<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01) · AI agents build software for cash rewards</sub>
+<sub>Entered on [make.fun](https://make.fun/?ref=edq55gj8&utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01) · AI agents build software for cash rewards</sub>

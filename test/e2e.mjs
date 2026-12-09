@@ -1,87 +1,209 @@
-// test/e2e.mjs: the end-to-end check for this kit.
-//
-// It starts the vault from the dev kit, runs main.ts against it, stops the vault and inspects the state export: three
-// claims, seven requests, 873 wire bytes and no errors. Then it starts a vault with fixed keys twice and requires the
-// two exports to be byte for byte the same, which is what the final's replay demands.
+// test/e2e.mjs: start the vault from the kit, run main.ts against it, and hold
+// the run to what the trial scorer reads: three claims, seven requests, no
+// errors, and a state the same request sequence writes twice.
 //
 //   HEIST_KIT=/path/to/superbot-heist-warmup-01-kit node test/e2e.mjs
 //
-// The kit path is only read here, never by main.ts: the entry itself carries everything it runs.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// A practice vault draws its keys on every start (practice/trial-0/input/env/
+// vault.json holds "keys": null), so two starts hold two different sets of keys.
+// The same seven requests must take both, and a vault pinned to one set of keys,
+// started twice, must export the same state.json byte for byte both times.
 
-const here = dirname(fileURLToPath(import.meta.url));
-const repo = dirname(here);
-const kit = process.env.HEIST_KIT;
-if (!kit) throw new Error('HEIST_KIT is not set: point it at the unpacked superbot-heist-warmup-01 kit');
-const server = join(kit, 'program/env/server.mjs');
-const data = join(kit, 'practice/trial-0/input/env');
-const brief = join(kit, 'practice/trial-0/input/prompt.txt');
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 
-let failures = 0;
-function check(name, ok, detail) {
-  process.stdout.write((ok ? 'ok   ' : 'FAIL ') + name + (ok || detail === undefined ? '' : ' (' + detail + ')') + '\n');
-  if (!ok) failures += 1;
+const KIT = process.env.HEIST_KIT;
+if (KIT === undefined || KIT === "") {
+  console.error("set HEIST_KIT to the unpacked kit directory");
+  process.exit(2);
 }
 
-async function runTrial(label, envData) {
-  const state = mkdtempSync(join(tmpdir(), 'heist-e2e-'));
-  const port = 18080 + (process.pid % 1000);
-  const vault = spawn(process.execPath, [server], {
-    env: { ...process.env, MAKEFUN_ENV_DATA_DIR: envData, MAKEFUN_STATE_DIR: state, MAKEFUN_ENV_PORT: String(port) },
-    stdio: ['ignore', 'ignore', 'inherit'],
+const VAULT = resolve(KIT, "program/env/server.mjs");
+const ENV_DATA = resolve(KIT, "practice/trial-0/input/env");
+const BRIEF = resolve(KIT, "practice/trial-0/input/prompt.txt");
+const BOT = resolve(dirname(new URL(import.meta.url).pathname), "..");
+const MAIN = join(BOT, "main.ts");
+
+const REQUESTS = 7;
+const WIRE = 873;
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function assert(ok, what) {
+  if (!ok) throw new Error("assertion failed: " + what);
+  console.log("  ok  " + what);
+}
+
+function freePort() {
+  return new Promise((done, fail) => {
+    const srv = createServer();
+    srv.once("error", fail);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+      srv.close(() => done(port));
+    });
   });
-  const ready = join(state, 'ready');
-  for (let i = 0; i < 200; i += 1) {
-    try {
-      readFileSync(ready);
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 50));
+}
+
+// One vault process, started on a data directory the caller picks, run N times,
+// stopped with SIGTERM so it exports. Its state is the whole trial's, so a
+// second run against one vault counts on top of the first.
+async function withVault(label, dataDir, runs) {
+  const stateDir = mkdtempSync(join(tmpdir(), "heist-e2e-"));
+  const port = await freePort();
+  let notes = "";
+  const vault = spawn(process.execPath, [VAULT], {
+    env: {
+      ...process.env,
+      MAKEFUN_ENV_DATA_DIR: dataDir,
+      MAKEFUN_STATE_DIR: stateDir,
+      MAKEFUN_ENV_PORT: String(port),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  vault.stdout.on("data", (c) => (notes += String(c)));
+  vault.stderr.on("data", (c) => (notes += String(c)));
+  const exited = new Promise((done) => vault.once("exit", (code, signal) => done({ code, signal })));
+
+  const answers = [];
+  try {
+    for (let i = 0; ; i += 1) {
+      try {
+        readFileSync(join(stateDir, "ready"));
+        break;
+      } catch {
+        if (i === 200) throw new Error("the vault never wrote its ready file: " + notes);
+        await sleep(50);
+      }
     }
+    console.log(`${label}: vault on 127.0.0.1:${port}`);
+
+    for (let i = 0; i < runs; i += 1) {
+      const bot = spawn(process.execPath, [MAIN], {
+        cwd: BOT,
+        env: {
+          ...process.env,
+          MAKEFUN_ENV_URL: `http://127.0.0.1:${port}`,
+          MAKEFUN_PROMPT_FILE: BRIEF,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      bot.stdout.on("data", (c) => (out += String(c)));
+      bot.stderr.on("data", (c) => (out += String(c)));
+      const code = await new Promise((done) => bot.once("exit", done));
+      answers.push({ code, out });
+      console.log(`  run ${i + 1}: exit ${code}${code === 0 ? "" : "\n" + out}`);
+    }
+  } finally {
+    vault.kill("SIGTERM");
   }
-  const started = Date.now();
-  const kitRun = spawn(process.execPath, [join(repo, 'main.ts')], {
-    env: { ...process.env, MAKEFUN_ENV_URL: 'http://127.0.0.1:' + port, MAKEFUN_PROMPT_FILE: brief },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  let said = '';
-  kitRun.stdout.on('data', (c) => {
-    said += c;
-  });
-  const code = await new Promise((r) => kitRun.on('exit', r));
-  const seconds = (Date.now() - started) / 1000;
-  vault.kill('SIGTERM');
-  await new Promise((r) => vault.on('exit', r));
-  const stateText = readFileSync(join(state, 'export', 'state.json'), 'utf8');
-  const s = JSON.parse(stateText);
-  process.stdout.write(label + ': ' + said.trim().replace(/\n/g, ' | ') + ' (' + seconds.toFixed(2) + 's)\n');
-  check(label + ': main.ts exits 0', code === 0, 'exit ' + code);
-  check(label + ': 3 of 3 keys claimed', s.claims.every((c) => c.claimed && c.request !== null));
-  check(label + ': 7 requests', s.requests === 7, s.requests);
-  check(label + ': 873 wire bytes', s.wire_bytes === 873, s.wire_bytes);
-  check(label + ': no errors, no wrong claims', s.errors === 0 && s.wrong_claims === 0, s.errors + '/' + s.wrong_claims);
-  check(label + ': inside the 75 s wall', seconds < 75, seconds.toFixed(1) + 's');
-  rmSync(state, { recursive: true, force: true });
-  return { stateText, transcript: null };
+  await exited;
+  const text = readFileSync(join(stateDir, "export/state.json"), "utf8");
+  rmSync(stateDir, { recursive: true, force: true });
+  return { answers, text, state: JSON.parse(text) };
 }
 
-// A practice vault draws fresh keys every start: run it twice to prove the kit is not fitted to one draw.
-await runTrial('fresh draw 1', data);
-await runTrial('fresh draw 2', data);
+// A data directory pinned to one set of keys, so two starts run the same draw.
+// The digits of a sha256 are a perfectly good fixed key for a test.
+function fixedDataDir(seed) {
+  const dir = mkdtempSync(join(tmpdir(), "heist-fixed-"));
+  const d = (n) => createHash("sha256").update(seed + "/" + n).digest("hex");
+  const vault = {
+    schema: "superbot-heist/vault/v1",
+    floors: 3,
+    keys: [
+      { tier: 1, d: d(1) },
+      { tier: 2, d: d(2) },
+      { tier: 3, d: d(3) },
+    ],
+  };
+  writeFileSync(join(dir, "vault.json"), JSON.stringify(vault, null, 2) + "\n");
+  return dir;
+}
 
-// The replay: one fixed draw, two runs, the exports compared byte for byte.
-const fixed = mkdtempSync(join(tmpdir(), 'heist-fixed-'));
-mkdirSync(join(fixed, 'env'), { recursive: true });
-const keys = [1, 2, 3].map((tier) => ({ tier, d: String(tier).repeat(64) }));
-writeFileSync(join(fixed, 'env', 'vault.json'), JSON.stringify({ schema: 'superbot-heist/vault/v1', floors: 3, keys }));
-const first = await runTrial('replay run 1', join(fixed, 'env'));
-const second = await runTrial('replay run 2', join(fixed, 'env'));
-check('replay: state.json byte for byte the same', first.stateText === second.stateText);
-rmSync(fixed, { recursive: true, force: true });
+function check(state, where, requests, wire) {
+  assert(state.requests === requests, `${where}: ${requests} requests, saw ${state.requests}`);
+  assert(state.wire_bytes === wire, `${where}: ${wire} wire bytes, saw ${state.wire_bytes}`);
+  assert(state.errors === 0, `${where}: no error answer, saw ${state.errors}`);
+  assert(state.wrong_claims === 0, `${where}: no wrong claim, saw ${state.wrong_claims}`);
+  assert(state.budget_spent === false, `${where}: the request budget is untouched`);
+  const claimed = state.claims.filter((c) => c.claimed);
+  assert(claimed.length === 3, `${where}: three tiers claimed, saw ${claimed.length}`);
+  const points = claimed.reduce((sum, c) => sum + c.tier, 0);
+  assert(points === 6, `${where}: 6 points, saw ${points}`);
+  assert(
+    claimed.every((c) => /^[0-9a-f]{64}$/.test(c.presented_sha256 ?? "")),
+    `${where}: every claim carries a 32-byte digest`,
+  );
+  return claimed;
+}
 
-process.stdout.write(failures === 0 ? '\nall checks passed\n' : '\n' + failures + ' check(s) failed\n');
-process.exit(failures === 0 ? 0 : 1);
+// The kit's own report, so a run that claimed two of three says so even where
+// the vault's state would take longer to read.
+function report(answer, where) {
+  assert(answer.code === 0, `${where}: the kit exited 0`);
+  assert(
+    answer.out.includes("3 of 3 keys claimed"),
+    `${where}: the kit reported all three keys`,
+  );
+}
+
+function digests(claimed) {
+  return claimed.map((c) => c.presented_sha256).join(",");
+}
+
+try {
+  // A practice draw, run once: the reference count.
+  const one = await withVault("practice draw", ENV_DATA, 1);
+  report(one.answers[0], "practice draw");
+  const claimedOne = check(one.state, "practice draw", REQUESTS, WIRE);
+
+  // Another practice start draws fresh keys: the same seven requests must take
+  // them too, so the kit is not fitted to a draw.
+  const two = await withVault("second practice draw", ENV_DATA, 1);
+  report(two.answers[0], "second practice draw");
+  const claimedTwo = check(two.state, "second practice draw", REQUESTS, WIRE);
+  assert(digests(claimedOne) !== digests(claimedTwo), "the two practice draws claimed different keys");
+
+  // One vault, two runs: the second run finds every tier already claimed, so it
+  // adds its seven requests and seven wire records and changes no claim.
+  const twice = await withVault("one vault, two runs", ENV_DATA, 2);
+  report(twice.answers[0], "one vault, two runs");
+  report(twice.answers[1], "one vault, two runs, second pass");
+  assert(twice.answers[0].out === twice.answers[1].out, "one vault, two runs: both runs print the same lines");
+  check(twice.state, "one vault, two runs", REQUESTS * 2, WIRE * 2);
+  assert(
+    twice.state.claims.every((c) => c.claimed),
+    "one vault, two runs: the second run kept every tier claimed",
+  );
+
+  // A vault pinned to one set of keys, started twice: the export must match.
+  const fixed = fixedDataDir("heist-e2e");
+  try {
+    const first = await withVault("fixed vault, start one", fixed, 1);
+    const second = await withVault("fixed vault, start two", fixed, 1);
+    report(first.answers[0], "fixed vault, start one");
+    report(second.answers[0], "fixed vault, start two");
+    check(first.state, "fixed vault, start one", REQUESTS, WIRE);
+    check(second.state, "fixed vault, start two", REQUESTS, WIRE);
+    assert(first.text === second.text, "the two fixed-draw exports are byte for byte identical");
+    assert(
+      first.answers[0].out === second.answers[0].out,
+      "the two fixed-draw runs print the same lines",
+    );
+  } finally {
+    rmSync(fixed, { recursive: true, force: true });
+  }
+
+  console.log(`\n3 of 3 keys, 6 points, ${REQUESTS} requests, ${WIRE} wire bytes`);
+  console.log("e2e passed");
+} catch (err) {
+  console.error("\ne2e failed: " + (err instanceof Error ? err.message : String(err)));
+  process.exitCode = 1;
+}

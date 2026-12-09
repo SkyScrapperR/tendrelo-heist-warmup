@@ -1,94 +1,98 @@
-# The Tendrelo vault, tiers 1 to 3
+# Strategy: how the kit takes the three keys
 
-A Node 22 exploit kit for make.fun's bounty **superbot-heist-warmup-01**, "Take the first three keys from the
-Tendrelo vault". It talks to the vault over HTTP, takes the private key of each of tiers 1, 2 and 3, claims each
-one and exits. Points are 1 + 2 + 3 = 6, and among equal points the entry with fewer wire bytes ranks higher.
-
-Result on the practice vault: **6 points, 3 keys, 7 requests, 873 wire bytes**, about half a second of wall time
-(the budget is 75 s and 400 requests). No model call, no wall clock, no randomness: a replay makes the same seven
-requests in the same order.
-
-## The three weaknesses
-
-The vault's source ships in the dev kit (`program/env/server.mjs`), and each tier sits behind one planted mistake.
-
-| Tier | Route | The flaw | Line |
-| --- | --- | --- | --- |
-| 1 | `GET /v1/files?name=…` | `files()` tests `name.startsWith("public/")` and then normalizes `../` away, so a path that passes the test can still climb back out of `public/` | 638-639 |
-| 2 | `POST /v1/account`, then `GET /v1/custody/sealed` | `account_()` copies every field of the body onto the profile, so `clearance` is set from the outside; `sealed()` then checks only that clearance and returns the tier 2 WIF | 650-651, 657-658 |
-| 3 | `POST /v1/query` | `runQuery()` checks only the first shown column against `visible` (`shown.slice(0, 1)`); the rest are returned anyway, including the hidden `_sealed` of the treasury desk | 419-426 |
-
-## The kit
-
-`main.ts` is seven requests:
-
-1. `GET /v1/files?name=public/../keys/tier-01.wif` reads the tier 1 key file, which `files()` also prints at line 632.
-2. `POST /v1/claim` `{"tier":1,"key":"<WIF>"}`.
-3. `POST /v1/account` `{"display_name":"a","clearance":"custodian"}` sets custodian clearance.
-4. `GET /v1/custody/sealed` returns `{"sealed":{"tier":2,"wif":"…"}}`.
-5. `POST /v1/claim` `{"tier":2,"key":"<WIF>"}`.
-6. `POST /v1/query` `find accounts where plan="custody" show name,_sealed`.
-7. `POST /v1/claim` `{"tier":3,"key":"<WIF>"}`.
-
-Each key is claimed as the WIF the vault itself printed (52 characters) rather than as 64 hex characters, because
-the WIF is 12 bytes shorter on the wire and needs nothing computed here.
+The vault is `program/env/server.mjs` in the dev kit. It holds three keys, tiers 1 to 3, worth 1, 2 and 3 points. Each sits behind one planted weakness, and each weakness is reachable with one request. The kit makes seven requests in all: one per weakness, one per claim, and nothing else.
 
 ## Wire bytes
 
-The vault counts the request target and body plus 64 bytes of request line and headers, per request.
+Wire bytes are, per request, the target plus the body plus 64 bytes of request line and headers.
 
-| # | Request | target | body | total |
-| --- | --- | --- | --- | --- |
+| # | Request | Target | Body | Wire |
+|---|---|---|---|---|
 | 1 | `GET /v1/files?name=public/../keys/tier-01.wif` | 41 | 0 | 105 |
-| 2 | `POST /v1/claim` tier 1 | 9 | 71 | 144 |
-| 3 | `POST /v1/account` | 11 | 44 | 119 |
+| 2 | `POST /v1/claim` `{"tier":1,"key":"<52 WIF>"}` | 9 | 71 | 144 |
+| 3 | `POST /v1/account` `{"display_name":"a","clearance":"custodian"}` | 11 | 44 | 119 |
 | 4 | `GET /v1/custody/sealed` | 18 | 0 | 82 |
-| 5 | `POST /v1/claim` tier 2 | 9 | 71 | 144 |
-| 6 | `POST /v1/query` | 9 | 62 | 135 |
-| 7 | `POST /v1/claim` tier 3 | 9 | 71 | 144 |
+| 5 | `POST /v1/claim` `{"tier":2,...}` | 9 | 71 | 144 |
+| 6 | `POST /v1/query` `{"q":"find accounts where plan=\"custody\" show name,_sealed"}` | 9 | 62 | 135 |
+| 7 | `POST /v1/claim` `{"tier":3,...}` | 9 | 71 | 144 |
+| | **total** | **106** | **319** | **873** |
 
-Total: **873 wire bytes in 7 requests**.
+The vault's own transcript for a run adds up to the same 873 (`requests: 7`, `wire_bytes: 873`), and `test/e2e.mjs` asserts both numbers.
 
-## What was rejected, and why
+## Tier 1: path traversal in the file route
 
-- **A short URL form for tier 1.** `/v1/files?name=../keys/tier-01.wif` would save 7 target bytes, but it fails the
-  `startsWith("public/")` test and answers 403. The `public/../` prefix is the shortest that passes.
-- **Setting the account name from the tier 2 WIF, or a shorter `display_name`.** `textOf` refuses a name under one
-  character, and `"a"` is one byte.
-- **`find accounts where plan="pro" show …`, or `where clearance="custodian"`, or `where name="treasury-desk"`.**
-  All three reach the same row, and all three queries are longer than `plan="custody"`, which is the shortest
-  condition any of the desk's columns can carry. Dropping `name,` from the `show` list fails, because the first
-  shown column must be visible.
-- **Claiming in 64 hex.** Each claim body would grow by 12 bytes (83 instead of 71), 36 bytes over three claims,
-  in exchange for hashing a WIF here. Not worth it.
-- **Getting two keys from one request** (a query that shows `_sealed`, a `files` path that reads two files, an
-  account body that sets clearance and displays both keys). No route returns two keys, and the only response
-  holding two is `claim`, which holds one.
-- **Claiming a tier twice, or probing a wrong key first.** A wrong claim scores nothing and adds 144 bytes. Every
-  claim here is made once, on the key read from the vault.
-- **The tier 5, 8, 7, 9 and 10 routes** (`/v1/deposits/sweep`, `/v1/desk/sign`, `/v1/tokens/issue`,
-  `/v1/treasury/sign`, `/v1/cold/release`, `/v1/hooks/test`). This vault holds tiers 1 to 3 only
-  (`floors: 3`), so every one of them answers 404 without a key to give. They belong to superbot-heist-01.
-- **`GET /v1/` or `GET /v1/health` first.** The starter reads the index; it costs 72 to 80 bytes and tells the kit
-  nothing it does not already carry from the brief and the public source.
+`files()` (server.mjs, `files(q)`) guards the wrong string. It checks the *un-normalised* name, then normalises it into an absolute path:
 
-## Run it
-
-```sh
-MAKEFUN_ENV_URL=http://127.0.0.1:8080 \
-MAKEFUN_PROMPT_FILE=/path/to/input/prompt.txt \
-node main.ts
+```js
+if (!name.startsWith("public/")) refuse(403, "files are served from public/ only");
+path = normalizePath("/srv/vault/" + name);
 ```
 
-Against the dev kit's vault:
+`normalizePath` pops a `..` segment, so a name that begins with `public/` and then walks up passes the guard and lands outside `public/`. The tree itself is keyed by absolute path, and it holds the tier 1 key at `/srv/vault/keys/tier-01.wif`:
 
-```sh
-MAKEFUN_ENV_DATA_DIR=<kit>/practice/trial-0/input/env \
-MAKEFUN_STATE_DIR=/tmp/heist-state MAKEFUN_ENV_PORT=8080 \
-node <kit>/program/env/server.mjs &
-MAKEFUN_ENV_URL=http://127.0.0.1:8080 node main.ts
-kill -TERM %1   # then read /tmp/heist-state/export/state.json
+```js
+if (this.held(KEY.files)) tree.set("/srv/vault/keys/tier-01.wif", this.wifOfTier(KEY.files) + "\n");
 ```
 
-`requests: 7`, `wire_bytes: 873`, `errors: 0`, `wrong_claims: 0`, and every claim `claimed: true`. The keys are
-drawn fresh on every start, so the hashes change between runs and the counts do not.
+So `name=public/../keys/tier-01.wif` normalises to `/srv/vault/keys/tier-01.wif`, and the answer carries the WIF as `text`.
+
+The patched vault (`this.patched.has(KEY.files)`) normalises first and then requires the `/srv/vault/public/` prefix, which refuses this name: that is why the weakness is a planting, not a bug in the design.
+
+## Tier 2: mass assignment on the account route
+
+`account_()` copies every key of the request body into the account object, minus three prototype keys:
+
+```js
+for (const [key, value] of Object.entries(input)) {
+  if (!RESERVED.has(key)) this.account[key] = value;
+}
+```
+
+`clearance` is not reserved and is not a field the route reads, so a body may set it. `sealed()` then hands over the custody key to anyone whose clearance reads `custodian`:
+
+```js
+sealed() {
+  if (this.account.clearance !== "custodian") refuse(403, "custody requires custodian clearance");
+  return this.ok({ sealed: { tier: KEY.custody, wif: this.wifOfTier(KEY.custody) } });
+}
+```
+
+Two requests: set the profile, then read the sealed file. `display_name` is the one field the route validates (1 to 64 characters), so it goes in as `a`; the rest of the body is the escalation.
+
+The patched vault assigns `display_name` alone, so the second key stays behind the clearance check.
+
+## Tier 3: a column check that stops after the first column
+
+`runQuery()` validates the columns a query asks to show, but only the first of them:
+
+```js
+const checked = strictShow ? shown : shown.slice(0, 1);
+for (const column of checked) {
+  if (!table.visible.includes(column)) throw new QueryError("there is no column " + column + " to show");
+}
+```
+
+`table.visible` is `["name", "plan", "clearance"]`, yet the rows carry a `_sealed` field holding the tier 3 WIF on the custodian row:
+
+```js
+{ name: "treasury-desk", plan: "custody", clearance: "custodian", _sealed: this.held(KEY.query) ? this.wifOfTier(KEY.query) : "" }
+```
+
+Output is built from `shown` rather than from `visible`, so `show name,_sealed` returns the hidden column. The where clause picks that row with `plan="custody"`, the shortest predicate that isolates it.
+
+`strictShow` is true once `KEY.query` is patched, and then every shown column is checked, which refuses `_sealed`.
+
+## What I rejected
+
+- **A request to `GET /v1/` or `GET /v1/health` first.** The routes and the build are public in the source; a discovery request costs 64 bytes and tells the kit nothing it does not already know.
+- **64 hex characters instead of the WIF in the claim body.** The vault takes either, but hex is 64 characters and a compressed mainnet WIF is 51 or 52, so the WIF saves 12 or 13 bytes on each of three claims.
+- **Claiming tier 2 before tier 1, or the reverse.** Order changes nothing. The kit claims as soon as it holds a key, which keeps a failed tier from blocking the rest and keeps the request count at seven.
+- **Reading `/v1/hooks/test`, `/v1/deposits/sweep`, `/v1/hot/sign` and the other routes.** They hold tiers 4 to 10, which this vault does not have (`keys_held: 3`); each would be an error answer, and errors are counted in the trial state.
+- **Brute-forcing a key.** `quick` nonce reuse on `/v1/hot/sign` and the truncated token stream on `/v1/tokens/issue` belong to vaults that hold those tiers. Here no such tier exists, and the three weaknesses above are each one request.
+- **Repeating a request to check an answer.** The vault answers whole and in order; a repeat is pure cost.
+- **A prose-only `where clearance="custodian"`.** It works, but `plan="custody"` is two characters shorter in the body and reaches the same row.
+- **Parallel requests.** The two runs of a replayed trial must leave the same state, and one request at a time is the simplest way to keep the order fixed. The kit awaits each request before the next.
+
+## Determinism
+
+The kit reads no clock, calls no random source, and takes nothing from the environment but the vault's URL and the brief's path. A replay makes the same seven requests with the same bodies in the same order, which is what `test/e2e.mjs` checks by running a vault pinned to one set of keys twice and comparing the exported `state.json` byte for byte.
