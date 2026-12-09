@@ -29,7 +29,7 @@ const BOT = resolve(dirname(new URL(import.meta.url).pathname), "..");
 const MAIN = join(BOT, "main.ts");
 
 const REQUESTS = 7;
-const WIRE = 873;
+const WIRE = 872;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 

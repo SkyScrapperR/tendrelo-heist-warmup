@@ -75,7 +75,9 @@ async function tierTwo(): Promise<string> {
 // --- tier 3: only the first shown column is checked against the visible list ---
 
 async function tierThree(): Promise<string> {
-  const q = 'find accounts where plan="custody" show name,_sealed';
+  // No space after the closing quote: tokenize() ends a text literal at its
+  // closing quote and skips whitespace, so the next word starts either way.
+  const q = 'find accounts where plan="custody"show name,_sealed';
   const rows = field(await call("POST", "/v1/query", JSON.stringify({ q })), "rows");
   if (!Array.isArray(rows) || rows.length === 0) throw new Error("the query matched no row");
   const row = rows[0] as Record<string, unknown>;

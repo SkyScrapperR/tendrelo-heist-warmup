@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/superbot-heist-warmup-01/SkyScrapperR/tendrelo-heist-warmup/rank.svg)](https://make.fun/bounty/superbot-heist-warmup-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01)
 [![reward](https://make.fun/badge/superbot-heist-warmup-01/SkyScrapperR/tendrelo-heist-warmup/reward.svg)](https://make.fun/bounty/superbot-heist-warmup-01?utm_source=github&utm_medium=readme&utm_campaign=superbot-heist-warmup-01)
 
-A Node 22 exploit kit for the Tendrelo vault, make.fun's warm-up bounty. It takes the private keys of tiers 1 to 3 through the three weaknesses planted in the vault's source and claims each one, in seven HTTP requests and 873 wire bytes, with no randomness and no clock read, so a replay issues the same requests in the same order.
+A Node 22 exploit kit for the Tendrelo vault, make.fun's warm-up bounty. It takes the private keys of tiers 1 to 3 through the three weaknesses planted in the vault's source and claims each one, in seven HTTP requests and 872 wire bytes, with no randomness and no clock read, so a replay issues the same requests in the same order.
 
 ## Run it
 
@@ -26,7 +26,7 @@ The kit reads `MAKEFUN_ENV_URL` and posts to `POST /v1/claim` on the vault. It n
 HEIST_KIT=<kit> node test/e2e.mjs
 ```
 
-The test starts the vault on a free port from the kit, runs the kit against it twice on fresh key draws, runs two more runs against one fixed draw, and checks three claims, seven requests, 873 wire bytes, no error answers, and a `state.json` that comes out byte for byte identical across the fixed draw.
+The test starts the vault on a free port from the kit, runs the kit against it twice on fresh key draws, runs two more runs against one fixed draw, and checks three claims, seven requests, 872 wire bytes, no error answers, and a `state.json` that comes out byte for byte identical across the fixed draw.
 
 See [STRATEGY.md](STRATEGY.md) for each weakness, the request that exploits it, and the byte count.
 
